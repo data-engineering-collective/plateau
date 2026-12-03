@@ -38,37 +38,57 @@ jobs:
 
       - name: Install Pyarrow nightly
         # The nightlies channel for conda is currently empty: https://github.com/apache/arrow/issues/41856
-        # We therefore rely on the pip nightlies: https://github.com/data-engineering-collective/plateau/pull/184#discussion_r1888429974
-        run: pixi run pip install --extra-index-url https://pypi.fury.io/arrow-nightlies/ --prefer-binary --pre pyarrow
+        # We therefore rely on the pip nightlies, which Arrow publishes to the scientific-python index
+        # (the old pypi.fury.io/arrow-nightlies index stopped receiving builds at 22.0.0.dev).
+        run: pixi run -e ${{ matrix.environment }} python -m pip install --pre --upgrade --timeout=60 --extra-index-url https://pypi.anaconda.org/scientific-python-nightly-wheels/simple/ pyarrow
       - name: Pip Install NumFOCUS nightly
         # NumFOCUS nightly wheels, contains numpy and pandas
         # TODO(gh-45): Re-add numpy
-        run: pixi run python -m pip install --pre --upgrade --timeout=60 --extra-index-url https://pypi.anaconda.org/scientific-python-nightly-wheels/simple/ pandas
+        run: pixi run -e ${{ matrix.environment }} python -m pip install --pre --upgrade --timeout=60 --extra-index-url https://pypi.anaconda.org/scientific-python-nightly-wheels/simple/ pandas
+
+      - name: Show installed versions
+        run: pixi run -e ${{ matrix.environment }} python -c "import sys, pyarrow, pandas; print(sys.version); print('pyarrow', pyarrow.__version__); print('pandas', pandas.__version__)"
 
       - name: Install repository
-        run: pixi run postinstall
+        run: pixi run -e ${{ matrix.environment }} postinstall
 
       - name: Pytest
-        run: pixi run test-coverage -n auto
-      - name: Issue on failure
+        run: pixi run -e ${{ matrix.environment }} test-coverage -n auto
+
+  report-failure:
+    name: Report failure
+    needs: [nightlies]
+    if: ${{ failure() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Create or update failure issue
         uses: actions/github-script@v9
-        if: ${{ failure() && github.ref == 'refs/heads/main' }}
         with:
           script: |
-            github.rest.issues.listForRepo({
+            const label = "[bot] Nightly run";
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const { data: issues } = await github.rest.issues.listForRepo({
               owner: context.repo.owner,
               repo: context.repo.repo,
               state: "open",
-              labels: "[bot] Nightly run"
-            }).then((issues) => {
-              if (issues.data.length === 0){
-                github.rest.issues.create({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  title: "Nightly run failure",
-                  body: "The nightly unit tests failed. See https://github.com/data-engineering-collective/plateau/actions/runs/${{github.run_id}} for details.",
-                  assignees: ["fjetter"],
-                  labels: ["[bot] Nightly run"]
-                })
-              }
+              labels: label,
             });
+            if (issues.length > 0) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issues[0].number,
+                body: `Nightly unit tests failed again: ${runUrl}`,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title: "Nightly run failure",
+                body: `The nightly unit tests failed. See ${runUrl} for details.`,
+                assignees: ["fjetter"],
+                labels: [label],
+              });
+            }
