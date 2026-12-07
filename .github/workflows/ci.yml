@@ -78,25 +78,41 @@ jobs:
           file: ./coverage.xml
           token: ${{ secrets.CODECOV_TOKEN }}
           name: pytest-${{ matrix.environment }}
-      - name: Issue on failure
+
+  report-failure:
+    name: Report failure
+    needs: [pre-commit, tests]
+    if: ${{ failure() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Create or update failure issue
         uses: actions/github-script@v9
-        if: ${{ failure() && github.ref == 'refs/heads/main' }}
         with:
           script: |
-            github.rest.issues.listForRepo({
+            const label = "[bot] Daily run";
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const { data: issues } = await github.rest.issues.listForRepo({
               owner: context.repo.owner,
               repo: context.repo.repo,
               state: "open",
-              labels: "[bot] Daily run"
-            }).then((issues) => {
-              if (issues.data.length === 0){
-                github.rest.issues.create({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  title: "Daily run failure",
-                  body: "The daily unit tests failed. See https://github.com/data-engineering-collective/plateau/actions/runs/${{github.run_id}} for details.",
-                  assignees: ["fjetter"],
-                  labels: ["[bot] Daily run"]
-                })
-              }
+              labels: label,
             });
+            if (issues.length > 0) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issues[0].number,
+                body: `Daily unit tests failed again: ${runUrl}`,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title: "Daily run failure",
+                body: `The daily unit tests failed. See ${runUrl} for details.`,
+                assignees: ["fjetter"],
+                labels: [label],
+              });
+            }
