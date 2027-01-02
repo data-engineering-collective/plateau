@@ -45,11 +45,14 @@ def test_hashing_determinism():
 
 @pytest.mark.parametrize("bucket_by", [None, "range"])
 def test_update_shuffle_no_partition_on(store_factory, bucket_by):
+    # Use a fixed seed: with ``bucket_by=None`` all columns are hashed, and unseeded
+    # data occasionally puts every row into the same bucket.
+    rng = np.random.default_rng(0)
     df = pd.DataFrame(
         {
             "range": np.arange(10),
             "range_duplicated": np.repeat(np.arange(2), 5),
-            "random": np.random.randint(0, 100, 10),
+            "random": rng.integers(0, 100, 10),
         }
     )
     ddf = dd.from_pandas(df, npartitions=10)
